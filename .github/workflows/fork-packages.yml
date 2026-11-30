@@ -1,0 +1,140 @@
+# Fork-only test packages. This workflow never belongs to an upstream PR: it
+# builds unsigned packages from any ref in this fork, so a feature branch can be
+# installed and tried on every supported desktop platform.
+name: Fork test packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit in this fork to package
+        required: true
+        default: feat/command-blocks-clean
+      viva_ref:
+        description: Optional vivaui/viva branch or commit
+        required: false
+        default: ""
+      mac:
+        description: Build macOS packages
+        type: boolean
+        default: true
+      linux:
+        description: Build Linux packages
+        type: boolean
+        default: true
+      windows:
+        description: Build Windows packages
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-packages-${{ github.ref }}-${{ inputs.ref }}
+  cancel-in-progress: true
+
+jobs:
+  viva:
+    name: Pin viva
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.resolve.outputs.commit }}
+    steps:
+      - name: Resolve the framework commit
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VIVA_REF: ${{ inputs.viva_ref }}
+        run: |
+          if [ -n "$VIVA_REF" ]; then
+            commit=$(gh api "repos/vivaui/viva/commits/$VIVA_REF" --jq .sha)
+          else
+            commit=$(gh api repos/vivaui/viva/commits/main --jq .sha)
+          fi
+          echo "vivaui/viva is $commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+  unix:
+    name: ${{ matrix.name }}
+    needs: viva
+    if: inputs.mac || inputs.linux
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-15
+            platforms: mac
+          - name: Linux
+            os: ubuntu-24.04
+            platforms: linux
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          path: motty
+      - uses: actions/checkout@v7
+        with:
+          repository: vivaui/viva
+          ref: ${{ needs.viva.outputs.commit }}
+          path: viva
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: motty/go.mod
+          cache-dependency-path: motty/go.sum
+
+      - name: Build packages
+        working-directory: motty
+        run: tools/release.sh --platforms "${{ matrix.platforms }}" --viva-ref "${{ needs.viva.outputs.commit }}" --out "$RUNNER_TEMP/packages"
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: motty-${{ matrix.platforms }}-packages
+          path: ${{ runner.temp }}/packages/motty-*
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows
+    needs: viva
+    if: inputs.windows
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          path: motty
+      - uses: actions/checkout@v7
+        with:
+          repository: vivaui/viva
+          ref: ${{ needs.viva.outputs.commit }}
+          path: viva
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: motty/go.mod
+          cache-dependency-path: motty/go.sum
+
+      # The arm64 installer needs makensis 3.10 or newer.
+      - name: Install NSIS
+        run: |
+          choco install nsis -y --no-progress
+          echo "C:\Program Files (x86)\NSIS" >> "$GITHUB_PATH"
+          "/c/Program Files (x86)/NSIS/makensis.exe" -VERSION
+
+      - name: Build packages
+        working-directory: motty
+        run: tools/release.sh --platforms windows --viva-ref "${{ needs.viva.outputs.commit }}" --out "$RUNNER_TEMP/packages"
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: motty-windows-packages
+          path: ${{ runner.temp }}/packages/motty-*
+          if-no-files-found: error
+          retention-days: 7
