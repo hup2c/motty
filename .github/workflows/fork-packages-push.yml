@@ -1,0 +1,88 @@
+name: Fork QA packages
+
+on:
+  push:
+    branches:
+      - qa/command-blocks-packages
+
+permissions:
+  contents: read
+
+env:
+  MOTTY_REF: 3bfd2db5c6016b0d9b4c581368f9a5bbc4a9e300
+  VIVA_REF: 8b61ae9b156be29b576d0bf5d97f35291aa423e1
+
+jobs:
+  unix:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-15
+            platforms: mac
+          - name: Linux
+            os: ubuntu-24.04
+            platforms: linux
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.MOTTY_REF }}
+          path: motty
+      - uses: actions/checkout@v7
+        with:
+          repository: vivaui/viva
+          ref: ${{ env.VIVA_REF }}
+          path: viva
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: motty/go.mod
+          cache-dependency-path: motty/go.sum
+      - name: Build packages
+        working-directory: motty
+        run: tools/release.sh --platforms "${{ matrix.platforms }}" --viva-ref "$VIVA_REF" --out "$RUNNER_TEMP/packages"
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-${{ matrix.platforms }}-packages
+          path: ${{ runner.temp }}/packages/motty-*
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.MOTTY_REF }}
+          path: motty
+      - uses: actions/checkout@v7
+        with:
+          repository: vivaui/viva
+          ref: ${{ env.VIVA_REF }}
+          path: viva
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: motty/go.mod
+          cache-dependency-path: motty/go.sum
+      - name: Install NSIS
+        run: |
+          choco install nsis -y --no-progress
+          echo "C:\Program Files (x86)\NSIS" >> "$GITHUB_PATH"
+          "/c/Program Files (x86)/NSIS/makensis.exe" -VERSION
+      - name: Build packages
+        working-directory: motty
+        run: tools/release.sh --platforms windows --viva-ref "$VIVA_REF" --out "$RUNNER_TEMP/packages"
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-windows-packages
+          path: ${{ runner.temp }}/packages/motty-*
+          if-no-files-found: error
+          retention-days: 7
